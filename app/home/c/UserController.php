@@ -528,49 +528,24 @@ class UserController extends CommonController
 			Error(JZLANG('栏目未绑定模型，无法喜欢！'));
 		}
 		$molds = $this->classtypedata[$tid]['molds'];
-		$isaward = 0;
-		if($this->webconf['likes_award_open']==1 && $this->webconf['likes_award']>0){
-			$award = round($this->webconf['likes_award'],2);
-			$max_award = round($this->webconf['likes_max_award'],2);
-			$isaward = 1;
-			
-		}
 		$ww['tid'] = $tid;
 		$ww['aid'] = $id;
 		$ww['userid'] = $this->member['id'];
 		$data = M($molds)->find(['tid'=>$tid,'id'=>$id]);
-		$member_id = $data['member_id'];
+		$member_id = $data ? $data['member_id'] : 0;
+		$isaward = 0;
+		//自赞不计奖励
+		if($member_id && $member_id!=$this->member['id'] && $this->webconf['likes_award_open']==1 && $this->webconf['likes_award']>0){
+			$award = round($this->webconf['likes_award'],2);
+			$max_award = round($this->webconf['likes_max_award'],2);
+			$isaward = 1;
+		}
 		if($res){
 			//存在-取消点赞
 			M('likes')->delete($ww);
-			$task['aid'] = $id;
-			$task['tid'] = $tid;
-			$task['userid'] = $member_id;
-			$task['puserid'] = $this->member['id'];
-			$task['molds'] = $molds;
-			$task['type'] = 'likes';
-			M('task')->delete($task);
-			if($isaward){
-				//扣除
-				$w['userid'] = $member_id;
-				$w['buytype'] = 'jifen';
-				$w['type'] = 3;
-				$w['molds'] = $molds;
-				$w['aid'] = $id;
-				$w['msg'] = JZLANG('取消点赞');
-				$w['addtime'] = time();
-				$w['orderno'] = 'No'.date('YmdHis');
-				$w['amount'] = -$award;
-				$w['money'] = $w['amount']/($this->webconf['money_exchange']);
-				$r = M('buylog')->add($w);
-				M('member')->goDec(['id'=>$member_id],'jifen',$award);
-			}
+			$this->revertAward('likes',$tid,$id,$molds,$member_id);
 			$msg = JZLANG('已取消点赞！');
-            $molds = $this->classtypedata[$tid]['molds'];
-            if($molds){
-                M($molds)->goDec(['id'=>$id],'zan');
-            }
-			
+			M($molds)->goDec(['id'=>$id],'zan');
 		}else{
 			//不存在
 			$ww['addtime'] = time();
@@ -585,7 +560,7 @@ class UserController extends CommonController
 			$task['body'] = $data['title'];
 			$task['url'] = gourl($data);
 			M('task')->add($task);
-			if($award){
+			if($isaward){
 				$start = mktime(0, 0, 0, date('m'), date('d'), date('Y'));
 				$end = mktime(23, 59, 59, date('m'), date('d'), date('Y'));
 
@@ -685,13 +660,52 @@ class UserController extends CommonController
 	function likesdel(){
 		$this->checklogin();
 		$id = $this->frparam('id');
-		if($id){
-			M('likes')->delete(['id'=>$id,'userid'=>$this->member['id']]);
-			
-			Success(JZLANG('删除成功！'),U('user/likes'));
-		}else{
+		if(!$id){
 			Error(JZLANG('参数错误！'));
 		}
+		$like = M('likes')->find(['id'=>$id,'userid'=>$this->member['id']]);
+		if(!$like){
+			Error(JZLANG('未找到点赞记录！'));
+		}
+		M('likes')->delete(['id'=>$id,'userid'=>$this->member['id']]);
+		$molds = isset($this->classtypedata[$like['tid']]) ? $this->classtypedata[$like['tid']]['molds'] : '';
+		if($molds){
+			$data = M($molds)->find(['tid'=>$like['tid'],'id'=>$like['aid']]);
+			$member_id = $data ? $data['member_id'] : 0;
+			$this->revertAward('likes',$like['tid'],$like['aid'],$molds,$member_id);
+			M($molds)->goDec(['id'=>$like['aid']],'zan');
+		}
+		Success(JZLANG('删除成功！'),U('user/likes'));
+	}
+
+	//撤销点赞/收藏：删除对应消息任务，并扣回尚未撤销的奖励积分
+	private function revertAward($type,$tid,$aid,$molds,$authorid){
+		if(!$authorid){ return; }
+		M('task')->delete(['aid'=>$aid,'tid'=>$tid,'userid'=>$authorid,'puserid'=>$this->member['id'],'molds'=>$molds,'type'=>$type]);
+		if($type=='likes'){
+			$award = round($this->webconf['likes_award'],2);
+			$award_msg = JZLANG('点赞奖励');
+			$cancel_msg = JZLANG('取消点赞');
+		}else{
+			$award = round($this->webconf['collect_award'],2);
+			$award_msg = JZLANG('收藏奖励');
+			$cancel_msg = JZLANG('取消收藏');
+		}
+		if($award<=0){ return; }
+		$where = ['userid'=>$authorid,'type'=>3,'molds'=>$molds,'aid'=>$aid];
+		$given = M('buylog')->getCount($where + ['msg'=>$award_msg]);
+		$reversed = M('buylog')->getCount($where + ['msg'=>$cancel_msg]);
+		//仅扣回确实发放过且未撤销的奖励，避免把作者积分扣成负数
+		if($given<=$reversed){ return; }
+		$w = $where;
+		$w['buytype'] = 'jifen';
+		$w['msg'] = $cancel_msg;
+		$w['addtime'] = time();
+		$w['orderno'] = 'No'.date('YmdHis');
+		$w['amount'] = -$award;
+		$w['money'] = $w['amount']/($this->webconf['money_exchange']);
+		M('buylog')->add($w);
+		M('member')->goDec(['id'=>$authorid],'jifen',$award);
 	}
 	
 	function collectAction(){
@@ -720,53 +734,21 @@ class UserController extends CommonController
 		$w['tid'] = $tid;
 		$w['aid'] = $id;
 		$w['userid'] = $this->member['id'];
+		$molds = $this->classtypedata[$tid]['molds'];
+		$data = M($molds)->find(['tid'=>$tid,'id'=>$id]);
+		$member_id = $data ? $data['member_id'] : 0;
 		$isaward = 0;
-		if($this->webconf['collect_award_open']==1 && $this->webconf['collect_award']>0){
+		//自收藏不计奖励
+		if($member_id && $member_id!=$this->member['id'] && $this->webconf['collect_award_open']==1 && $this->webconf['collect_award']>0){
 			$award = round($this->webconf['collect_award'],2);
 			$max_award = round($this->webconf['collect_max_award'],2);
 			$isaward = 1;
 		}
-		$molds = $this->classtypedata[$tid]['molds'];
-		$data = M($molds)->find(['tid'=>$tid,'id'=>$id]);
-		$member_id = $data['member_id'];
 		if($r){
 			//已存在
 			M('shouchang')->delete($w);
-			$task['aid'] = $id;
-			$task['tid'] = $tid;
-			$task['userid'] = $member_id;
-			$task['puserid'] = $this->member['id'];
-			$task['molds'] = $molds;
-			$task['type'] = 'collect';
-			M('task')->delete($task);
-			$w['userid'] = $member_id;
-			$w['buytype'] = 'jifen';
-			$w['type'] = 3;
-			$w['molds'] = $molds;
-			$w['aid'] = $id;
-			$w['msg'] = JZLANG('取消收藏');
-			$w['addtime'] = time();
-			$w['orderno'] = 'No'.date('YmdHis');
-			$w['amount'] = -$award;
-			$w['money'] = $w['amount']/($this->webconf['money_exchange']);
-			$r = M('buylog')->add($w);
-			
-			if($isaward){
-				//扣除
-				$w['userid'] = $member_id;
-				$w['buytype'] = 'jifen';
-				$w['type'] = 3;
-				$w['molds'] = $molds;
-				$w['aid'] = $id;
-				$w['msg'] = JZLANG('取消收藏');
-				$w['addtime'] = time();
-				$w['orderno'] = 'No'.date('YmdHis');
-				$w['amount'] = -$award;
-				$w['money'] = $w['amount']/($this->webconf['money_exchange']);
-				$r = M('buylog')->add($w);
-				M('member')->goDec(['id'=>$member_id],'jifen',$award);
-			}
-			$msg = $w['msg'];
+			$this->revertAward('collect',$tid,$id,$molds,$member_id);
+			$msg = JZLANG('取消收藏');
 		}else{
 			//新增
 			$w['addtime'] = time();
@@ -877,13 +859,21 @@ class UserController extends CommonController
 	function collectdel(){
 		$this->checklogin();
 		$id = $this->frparam('id');
-        if($id){
-            M('shouchang')->delete(['id'=>$id,'userid'=>$this->member['id']]);
-
-            Success(JZLANG('删除成功！'),U('user/collect'));
-        }else{
-            Error(JZLANG('参数错误！'));
-        }
+		if(!$id){
+			Error(JZLANG('参数错误！'));
+		}
+		$collect = M('shouchang')->find(['id'=>$id,'userid'=>$this->member['id']]);
+		if(!$collect){
+			Error(JZLANG('未找到收藏记录！'));
+		}
+		M('shouchang')->delete(['id'=>$id,'userid'=>$this->member['id']]);
+		$molds = isset($this->classtypedata[$collect['tid']]) ? $this->classtypedata[$collect['tid']]['molds'] : '';
+		if($molds){
+			$data = M($molds)->find(['tid'=>$collect['tid'],'id'=>$collect['aid']]);
+			$member_id = $data ? $data['member_id'] : 0;
+			$this->revertAward('collect',$collect['tid'],$collect['aid'],$molds,$member_id);
+		}
+		Success(JZLANG('删除成功！'),U('user/collect'));
 	}
 	
 	//购物车

@@ -448,14 +448,17 @@
         }
     }
 
-    function stream(url, payload) {
+    function stream(url, payload, attempt) {
+        attempt = attempt || 0;
         st.gotDone = false;
+        var respReceived = false;
         fetch(url, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             credentials: 'same-origin',
             body: JSON.stringify(payload)
         }).then(function (resp) {
+            respReceived = true;
             if (!resp.ok) { throw new Error('HTTP ' + resp.status); }
             var reader = resp.body.getReader();
             var dec = new TextDecoder('utf-8');
@@ -498,10 +501,19 @@
                 scroll();
             }
         }).catch(function (e) {
+            // 未拿到响应就网络失败（如 network error）时自动重试，最多 3 次
+            if (!respReceived && attempt < 3) {
+                var n = attempt + 1;
+                waitStep = '网络异常，正在自动重试（' + n + '/3）…';
+                if (st.curBubble && !st.curText) st.curBubble.text(waitStep);
+                setTimeout(function () { stream(url, payload, n); }, 800 * n);
+                return;
+            }
             failPendingActions('执行被中断，请重试');
             endBubble();
             clearEmpty();
-            $body.append('<div class="ai-msg assistant"><div class="avatar">AI</div><div class="bubble" style="color:#c0392b;">【请求失败】' + esc(e.message) + '</div></div>');
+            var tip = attempt > 0 ? '（已自动重试 ' + attempt + ' 次）' : '';
+            $body.append('<div class="ai-msg assistant"><div class="avatar">AI</div><div class="bubble" style="color:#c0392b;">【请求失败】' + esc(e.message) + tip + '</div></div>');
             scroll();
             st.sending = false; lock(false);
         });

@@ -354,7 +354,7 @@ class PluginsController extends CommonController
 
 			}
 		}
-		@closedir($path);
+		@closedir($handler);
 	}
 
 	

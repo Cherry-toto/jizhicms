@@ -2015,6 +2015,15 @@ class UserController extends CommonController
     		}else{
     			$w['ptype'] = 3;
     		}
+    		//price is derived server-side from the configured exchange rate
+    		$rate = ($buytarget==1) ? (float)$this->webconf['money_exchange'] : (float)$this->webconf['jifen_exchange'];
+    		if($rate<=0 || $number<=0){
+    			JsonReturn(['code'=>1,'msg'=>JZLANG('参数错误！'),'data'=>[]]);
+    		}
+    		$w['price'] = round($number/$rate,2);
+    		if($w['price']<=0){
+    			JsonReturn(['code'=>1,'msg'=>JZLANG('参数错误！'),'data'=>[]]);
+    		}
     		
     		$w['addtime'] = time();
     		$res = M('orders')->add($w);

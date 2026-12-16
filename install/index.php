@@ -381,24 +381,71 @@ switch($act){
 	
 	break;
 	case 'testdb':
-	try{
-		//$_opts_values = array(PDO::ATTR_PERSISTENT=>true,PDO::ATTR_ERRMODE=>2,PDO::MYSQL_ATTR_INIT_COMMAND=>'SET NAMES utf8');
-		//$db = new PDO("mysql:host=".$_POST['host'].";port=".$_POST['port'].";dbname=".$_POST['name'],$_POST['user'], $_POST['password'],$_opts_values); 
-		$db = new PDO("mysql:host=".$_POST['host'].";port=".$_POST['port'],$_POST['user'], $_POST['password']);
-		$newtable = "CREATE DATABASE IF NOT EXISTS `" . $_POST['name'] . "` DEFAULT CHARACTER SET utf8mb4;";
-		if($db->exec($newtable)){
+		$host = trim($_POST['host']);
+		$port = trim($_POST['port']) === '' ? '3306' : trim($_POST['port']);
+		$name = trim($_POST['name']);
+		$user = trim($_POST['user']);
+		$pass = $_POST['password'];
+
+		if ($name === '') {
+			echo json_encode(['code'=>1,'msg'=>'请填写数据库名称！']);
+			exit;
+		}
+		//库名只允许字母、数字、下划线、短横线，避免拼接SQL出现语法错误或注入
+		if (!preg_match('/^[A-Za-z0-9_\-]+$/', $name)) {
+			echo json_encode(['code'=>1,'msg'=>'数据库名称只能包含字母、数字、下划线或短横线！']);
+			exit;
+		}
+
+		$opts = array(PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION);
+		$db = null;
+
+		//1、先直连目标库：库已存在且账号可用即视为通过（虚拟主机/云数据库的库通常已由面板创建好）
+		try{
+			$db = new PDO("mysql:host=".$host.";port=".$port.";dbname=".$name, $user, $pass, $opts);
 			$db->query("set names utf8mb4");
 			echo json_encode(['code'=>0,'msg'=>'success']);
 			exit;
-		}else{
-			echo json_encode(['code'=>1,'msg'=>'您没有创建数据库权限，请手动填写数据库！']);
-			exit;	
+		}catch(PDOException $e){
+			$errno = isset($e->errorInfo[1]) ? (int)$e->errorInfo[1] : 0;
+			//1049 = Unknown database，说明只是库还没建，继续走下面的建库流程
+			if ($errno !== 1049) {
+				if ($errno === 1045) {
+					$msg = '数据库账号或密码错误！';
+				} elseif ($errno === 1044) {
+					$msg = '该数据库账号没有访问此数据库的权限！';
+				} elseif (in_array($errno, array(2002, 2003, 2005, 2006))) {
+					$msg = '无法连接数据库主机，请检查主机地址、端口及远程访问白名单！';
+				} else {
+					$msg = '数据库连接失败，请检查数据库配置！';
+				}
+				echo json_encode(['code'=>1,'msg'=>$msg]);
+				exit;
+			}
 		}
-	}catch(PDOException $e){
-		echo json_encode(['code'=>1,'msg'=>'数据库连接失败，请检查数据库配置！']);
-		exit;
-	}
-	
+
+		//2、库不存在时尝试创建（CREATE DATABASE 成功返回1行受影响，已存在返回0行，不能用返回值真假判断成败）
+		try{
+			$db = new PDO("mysql:host=".$host.";port=".$port, $user, $pass, $opts);
+			$db->exec("CREATE DATABASE IF NOT EXISTS `".$name."` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci");
+			//建库后重新连接目标库验证真实可用
+			$db = new PDO("mysql:host=".$host.";port=".$port.";dbname=".$name, $user, $pass, $opts);
+			$db->query("set names utf8mb4");
+			echo json_encode(['code'=>0,'msg'=>'success']);
+			exit;
+		}catch(PDOException $e){
+			$errno = isset($e->errorInfo[1]) ? (int)$e->errorInfo[1] : 0;
+			if (in_array($errno, array(1044, 1045, 1142))) {
+				$msg = '数据库“'.$name.'”不存在，且当前账号没有建库权限，请先在主机面板中手动创建该数据库后再试！';
+			} elseif (in_array($errno, array(2002, 2003, 2005, 2006))) {
+				$msg = '无法连接数据库主机，请检查主机地址、端口及远程访问白名单！';
+			} else {
+				$msg = '数据库创建失败：'.$e->getMessage();
+			}
+			echo json_encode(['code'=>1,'msg'=>$msg]);
+			exit;
+		}
+
 	break;
 	default:
 	$tpl = include('tpl/index.jizhi');

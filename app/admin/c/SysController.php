@@ -134,23 +134,24 @@ class SysController extends CommonController
 
             }
             $config = include(APP_PATH.'conf/config.php');
+            $save_config = false;
             if(checkAction('Sys/ctype/type/high-level')){
-                if($this->frparam('isdebug')){
-                    $config['APP_DEBUG'] = true;
-                }else{
-                    $config['APP_DEBUG'] = false;
+                //只处理本次实际提交的参数，避免提交其他配置栏时未提交的参数被误判为“关闭”
+                if(isset($data['isdebug'])){
+                    $config['APP_DEBUG'] = $this->frparam('isdebug') ? true : false;
+                    $save_config = true;
                 }
-                if($this->frparam('hideclasspath')){
-                    $config['File_TXT_HIDE'] = true;
-                }else{
-                    $config['File_TXT_HIDE'] = false;
+                if(isset($data['hideclasspath'])){
+                    $config['File_TXT_HIDE'] = $this->frparam('hideclasspath') ? true : false;
+                    $save_config = true;
                 }
             }
 
+            if($save_config){
+                $ress = file_put_contents(APP_PATH.'conf/config.php', '<?php return ' . var_export($config, true) . '; ?>');
+            }
 
-            $ress = file_put_contents(APP_PATH.'conf/config.php', '<?php return ' . var_export($config, true) . '; ?>');
-
-            if($this->webconf['pc_html']!=$this->frparam('pc_html',1) || $this->webconf['mobile_html']!=$this->frparam('mobile_html',1)){
+            if((isset($data['pc_html']) && $this->webconf['pc_html']!=$this->frparam('pc_html',1)) || (isset($data['mobile_html']) && $this->webconf['mobile_html']!=$this->frparam('mobile_html',1))){
                 setCache('classtype',null);
                 setCache('mobileclasstype',null);
                 setCache('classtypedatamobile',null);

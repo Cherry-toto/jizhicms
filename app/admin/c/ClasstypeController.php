@@ -114,7 +114,7 @@ class ClasstypeController extends CommonController
 			$a = M('classtype')->add($w);
 			if($a){
 			    if($w['pid']){
-                    $sql = " tids like '%,".$w['pid'].",%' or (molds='".$w['molds']."' and (tids is null or tids='')) ";
+                    $sql = " tids like '%,".$w['pid'].",%' or (molds='".$w['molds']."' ) ";
                 }else{
 			        $sql = "molds='".$w['molds']."'";
                 }
